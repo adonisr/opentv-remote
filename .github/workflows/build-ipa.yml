@@ -1,0 +1,38 @@
+name: Compilar IPA sin firmar
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Compilar
+        run: |
+          xcodebuild -version
+          xcodebuild \
+            -project ios/OpenTVRemote.xcodeproj \
+            -scheme OpenTVRemote \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Empaquetar IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/OpenTVRemote.app Payload/
+          zip -qry OpenTVRemote.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenTVRemote-ipa
+          path: OpenTVRemote.ipa
