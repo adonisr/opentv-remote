@@ -14,13 +14,15 @@ import Foundation
     disconnect()
     let g = generation
     update?(ConnectionState(phase: .connecting, message: L10n.text("Connecting to LG…")))
-    let http = TVSession(host: tv.host)
-    session = http
-    let ws = http.session.webSocketTask(with: URL(string: "ws://\(tv.host):3000/")!)
-    ws.maximumMessageSize = 65536
-    socket = ws
-    ws.resume()
     do {
+      let (http, ws) = try await openSecure(tv)
+      guard g == generation else {
+        ws.cancel(with: .goingAway, reason: nil)
+        http.close()
+        return
+      }
+      session = http
+      socket = ws
       var payload: [String: Any] = [
         "pairingType": "PROMPT",
         "manifest": [
@@ -75,7 +77,7 @@ import Foundation
         commands.formUnion([.volumeUp, .volumeDown, .mute])
       }
       if let response = try? await request("com.webos.service.networkinput/getPointerInputSocket"),
-        let path = response["socketPath"] as? String, let u = URL(string: path), u.scheme == "ws",
+        let path = response["socketPath"] as? String, let u = URL(string: path), u.scheme == "wss",
         u.host == tv.host, u.user == nil
       {
         let p = http.session.webSocketTask(with: u)
@@ -98,9 +100,63 @@ import Foundation
       caps = Capabilities(commands: commands, text: text, pointer: pointer != nil)
       update?(
         ConnectionState(
-          phase: .ready, message: L10n.text("Connected · LG legacy Wi-Fi"), capabilities: caps,
-          legacy: true))
-    } catch { if g == generation { fail() } }
+          phase: .ready, message: L10n.text("Connected · LG secure Wi-Fi"), capabilities: caps,
+          legacy: false))
+    } catch { if g == generation { fail(error.localizedDescription) } }
+  }
+  private func makeSession(_ host: String, pin: String?) -> TVSession {
+    let holder = TVSession(host: host, pin: pin)
+    let c = URLSessionConfiguration.ephemeral
+    // Pairing waits for the user, and the remote socket stays open while the app is used.
+    c.timeoutIntervalForRequest = 90
+    c.timeoutIntervalForResource = 86400
+    c.urlCache = nil
+    c.httpCookieStorage = nil
+    holder.session = URLSession(configuration: c, delegate: holder, delegateQueue: nil)
+    return holder
+  }
+  private func ping(_ ws: URLSessionWebSocketTask) async throws {
+    let deadline = Task {
+      try? await Task.sleep(for: .seconds(10))
+      if !Task.isCancelled { ws.cancel(with: .goingAway, reason: nil) }
+    }
+    defer { deadline.cancel() }
+    try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+      ws.sendPing { error in if let error { c.resume(throwing: error) } else { c.resume() } }
+    }
+  }
+  // The TV uses a self-signed certificate: remember it the first time, then require the same one.
+  private func openSecure(_ tv: TVDevice) async throws -> (TVSession, URLSessionWebSocketTask) {
+    guard let url = URL(string: "wss://\(tv.host):3001/") else {
+      throw RemoteError.message(L10n.text("Invalid TV endpoint"))
+    }
+    let account = "lg-pin:\(tv.id)"
+    var pin = SecureStore.read(account)
+    if pin == nil {
+      let probe = makeSession(tv.host, pin: nil)
+      defer { probe.close() }
+      let first = probe.session.webSocketTask(with: url)
+      first.resume()
+      // This attempt is expected to be rejected; it only reads the certificate.
+      try? await ping(first)
+      guard let certificate = probe.observed.get() else {
+        throw RemoteError.message("No secure answer on port 3001")
+      }
+      pin = SecureStore.fingerprint(certificate)
+    }
+    guard let pin else { throw RemoteError.message("Missing TV certificate") }
+    let http = makeSession(tv.host, pin: pin)
+    let ws = http.session.webSocketTask(with: url)
+    ws.maximumMessageSize = 65536
+    ws.resume()
+    do {
+      try await ping(ws)
+      try SecureStore.write(account, pin)
+    } catch {
+      http.close()
+      throw error
+    }
+    return (http, ws)
   }
   private func send(_ o: [String: Any]) async throws {
     guard let socket else { throw RemoteError.message(L10n.text("Reconnect to TV")) }
@@ -176,7 +232,7 @@ import Foundation
     guard let pointer else { throw RemoteError.message(L10n.text("Pointer disconnected")) }
     try await pointer.send(.string("type:click\n\n"))
   }
-  private func fail() {
+  private func fail(_ detail: String = "") {
     socket?.cancel(with: .goingAway, reason: nil)
     pointer?.cancel(with: .goingAway, reason: nil)
     for continuation in pending.values {
@@ -186,10 +242,7 @@ import Foundation
     update?(
       ConnectionState(
         phase: .error,
-        message:
-          L10n.text(
-            "LG connection unavailable. This release supports local port 3000. Check TV approval and Wi-Fi."
-          )
+        message: "LG secure connection (port 3001) failed. Check TV approval and Wi-Fi. \(detail)"
       ))
   }
   func disconnect() {
