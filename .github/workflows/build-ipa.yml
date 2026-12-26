@@ -8,7 +8,8 @@ permissions:
 
 jobs:
   ipa:
-    runs-on: xcode-27
+    runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
 
@@ -24,6 +25,7 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
+            OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -solver-scope-threshold=100000000 -Xfrontend -solver-expression-time-threshold=1200' \
             build
 
       - name: Empaquetar IPA
