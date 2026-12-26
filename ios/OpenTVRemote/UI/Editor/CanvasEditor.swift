@@ -207,106 +207,9 @@ private struct EditorDragBoard: View {
             }
             // Stable source items keep the recognizer attached while neighbors preview new positions.
             ForEach(canvas.items) { original in
-              let visual = shown.items.first { $0.id == original.id } ?? original
-              let floating = activeID == original.id && moving
-              let origin = floating ? original : visual
-              EditorItemPreview(item: visual, app: apps.first { $0.target == original.app })
-                .frame(
-                  width: CGFloat(visual.w) * (cell + gap) - gap,
-                  height: CGFloat(visual.h) * (row + gap) - gap
-                )
-                .background(
-                  Color(rgb: p.background).opacity(floating ? 0.9 : 0),
-                  in: RoundedRectangle(cornerRadius: 22)
-                )
-                .overlay(
-                  RoundedRectangle(cornerRadius: 22).stroke(
-                    original.id == selected ? Color(rgb: invalid ? 0xFFB4AB : p.accent) : .clear,
-                    lineWidth: 2)
-                )
-                .overlay(alignment: .bottomTrailing) {
-                  if original.id == selected && resizing {
-                    Image(systemName: "arrow.down.right").font(.headline).foregroundStyle(
-                      Color(rgb: p.background)
-                    ).frame(width: 40, height: 40).background(Color(rgb: p.accent), in: Circle())
-                      .offset(x: 3, y: 3)
-                      .highPriorityGesture(
-                        DragGesture(minimumDistance: 1, coordinateSpace: .named("editor-board"))
-                          .updating($contact) { _, state, _ in state = true }
-                          .onChanged { value in
-                            updateResize(
-                              original, value.translation, cell: cell, row: row, gap: gap)
-                          }
-                          .onEnded { value in
-                            updateResize(
-                              original, value.translation, cell: cell, row: row, gap: gap)
-                            finish()
-                          }
-                      )
-                      .accessibilityLabel(
-                        L10n.format("Resize %@", original.command?.title ?? original.kind.title))
-                  }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                  guard base == nil else { return }
-                  selected = original.id
-                  resizing = false
-                }
-                .highPriorityGesture(
-                  DragGesture(minimumDistance: 4, coordinateSpace: .named("editor-board"))
-                    .updating($contact) { _, state, _ in state = true }
-                    .onChanged { value in
-                      updateMove(original, value.translation, cell: cell, row: row, gap: gap)
-                      if let destination, value.location.y + boardTop > geometry.size.height - 48,
-                        destination.y + destination.h >= rows - 2,
-                        Date().timeIntervalSince(lastScroll) > 0.2
-                      {
-                        lastScroll = Date()
-                        withAnimation(.easeOut(duration: 0.15)) {
-                          scroll.scrollTo("editor-bottom", anchor: .bottom)
-                        }
-                      }
-                    }
-                    .onEnded { value in
-                      updateMove(original, value.translation, cell: cell, row: row, gap: gap)
-                      finish()
-                    },
-                  including: resizing && selected == original.id ? .subviews : .all
-                )
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(
-                  L10n.format(
-                    "%@, column %ld, row %ld",
-                    apps.first { $0.target == original.app }?.name ?? original.command?.title
-                      ?? original.kind.title, visual.x + 1, visual.y + 1)
-                )
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction {
-                  selected = original.id
-                  resizing = false
-                }
-                .accessibilityAction(named: L10n.text("Move down")) {
-                  moveAccessible(original, dx: 0, dy: 1)
-                }
-                .accessibilityAction(named: L10n.text("Move up")) {
-                  moveAccessible(original, dx: 0, dy: -1)
-                }
-                .accessibilityAction(named: L10n.text("Move left")) {
-                  moveAccessible(original, dx: -1, dy: 0)
-                }
-                .accessibilityAction(named: L10n.text("Move right")) {
-                  moveAccessible(original, dx: 1, dy: 0)
-                }
-                .offset(
-                  x: CGFloat(origin.x) * (cell + gap) + (floating ? translation.width : 0),
-                  y: CGFloat(origin.y) * (row + gap) + (floating ? translation.height : 0)
-                )
-                .shadow(
-                  color: .black.opacity(floating ? 0.24 : 0), radius: floating ? 12 : 0,
-                  y: floating ? 6 : 0
-                )
-                .zIndex(floating ? 2 : 1)
+              tile(
+                original, cell: cell, row: row, gap: gap, rows: rows,
+                viewportHeight: geometry.size.height, scroll: scroll)
             }
           }.frame(
             width: geometry.size.width - 32, height: CGFloat(rows) * (row + gap),
@@ -330,6 +233,169 @@ private struct EditorDragBoard: View {
     .onChange(of: phase) { _, value in if value != .active { clear() } }
     .onDisappear { clear() }
   }
+  // Split into small functions so the Swift type checker can handle each one separately.
+  private func tile(
+    _ original: CanvasItem, cell: CGFloat, row: CGFloat, gap: CGFloat, rows: Int,
+    viewportHeight: CGFloat, scroll: ScrollViewProxy
+  ) -> some View {
+    let visual: CanvasItem = shown.items.first { $0.id == original.id } ?? original
+    let floating: Bool = activeID == original.id && moving
+    let origin: CanvasItem = floating ? original : visual
+    let width: CGFloat = CGFloat(visual.w) * (cell + gap) - gap
+    let height: CGFloat = CGFloat(visual.h) * (row + gap) - gap
+    let dx: CGFloat = floating ? translation.width : 0
+    let dy: CGFloat = floating ? translation.height : 0
+    let x: CGFloat = CGFloat(origin.x) * (cell + gap) + dx
+    let y: CGFloat = CGFloat(origin.y) * (row + gap) + dy
+    let shadowOpacity: Double = floating ? 0.24 : 0
+    let shadowRadius: CGFloat = floating ? 12 : 0
+    let shadowY: CGFloat = floating ? 6 : 0
+    let depth: Double = floating ? 2 : 1
+
+    let decorated = decorate(
+      original, visual: visual, floating: floating, width: width, height: height,
+      cell: cell, row: row, gap: gap)
+    let movable = addMove(
+      decorated, original: original, cell: cell, row: row, gap: gap, rows: rows,
+      viewportHeight: viewportHeight, scroll: scroll)
+    let accessible = addAccessibility(movable, original: original, visual: visual)
+    return accessible
+      .offset(x: x, y: y)
+      .shadow(color: Color.black.opacity(shadowOpacity), radius: shadowRadius, y: shadowY)
+      .zIndex(depth)
+  }
+
+  private func decorate(
+    _ original: CanvasItem, visual: CanvasItem, floating: Bool, width: CGFloat, height: CGFloat,
+    cell: CGFloat, row: CGFloat, gap: CGFloat
+  ) -> some View {
+    let fillOpacity: Double = floating ? 0.9 : 0
+    let fill: Color = Color(rgb: p.background).opacity(fillOpacity)
+    let highlight: Color = Color(rgb: invalid ? 0xFFB4AB : p.accent)
+    let outline: Color = original.id == selected ? highlight : Color.clear
+    let app: AppShortcut? = apps.first { $0.target == original.app }
+    return EditorItemPreview(item: visual, app: app)
+      .frame(width: width, height: height)
+      .background(fill, in: RoundedRectangle(cornerRadius: 22))
+      .overlay(RoundedRectangle(cornerRadius: 22).stroke(outline, lineWidth: 2))
+      .overlay(alignment: .bottomTrailing) {
+        resizeHandle(original, cell: cell, row: row, gap: gap)
+      }
+  }
+
+  @ViewBuilder
+  private func resizeHandle(
+    _ original: CanvasItem, cell: CGFloat, row: CGFloat, gap: CGFloat
+  ) -> some View {
+    if original.id == selected && resizing {
+      let title: String = original.command?.title ?? original.kind.title
+      Image(systemName: "arrow.down.right")
+        .font(.headline)
+        .foregroundStyle(Color(rgb: p.background))
+        .frame(width: 40, height: 40)
+        .background(Color(rgb: p.accent), in: Circle())
+        .offset(x: 3, y: 3)
+        .highPriorityGesture(resizeDrag(original, cell: cell, row: row, gap: gap))
+        .accessibilityLabel(L10n.format("Resize %@", title))
+    }
+  }
+
+  private func resizeDrag(
+    _ original: CanvasItem, cell: CGFloat, row: CGFloat, gap: CGFloat
+  ) -> some Gesture {
+    DragGesture(minimumDistance: 1, coordinateSpace: .named("editor-board"))
+      .updating($contact) { _, state, _ in state = true }
+      .onChanged { value in
+        updateResize(original, value.translation, cell: cell, row: row, gap: gap)
+      }
+      .onEnded { value in
+        updateResize(original, value.translation, cell: cell, row: row, gap: gap)
+        finish()
+      }
+  }
+
+  private func moveDrag(
+    _ original: CanvasItem, cell: CGFloat, row: CGFloat, gap: CGFloat, rows: Int,
+    viewportHeight: CGFloat, scroll: ScrollViewProxy
+  ) -> some Gesture {
+    DragGesture(minimumDistance: 4, coordinateSpace: .named("editor-board"))
+      .updating($contact) { _, state, _ in state = true }
+      .onChanged { value in
+        updateMove(original, value.translation, cell: cell, row: row, gap: gap)
+        autoScroll(value.location.y, rows: rows, viewportHeight: viewportHeight, scroll: scroll)
+      }
+      .onEnded { value in
+        updateMove(original, value.translation, cell: cell, row: row, gap: gap)
+        finish()
+      }
+  }
+
+  private func autoScroll(
+    _ locationY: CGFloat, rows: Int, viewportHeight: CGFloat, scroll: ScrollViewProxy
+  ) {
+    guard let target = destination else { return }
+    let pointer: CGFloat = locationY + boardTop
+    let limit: CGFloat = viewportHeight - 48
+    guard pointer > limit else { return }
+    guard target.y + target.h >= rows - 2 else { return }
+    guard Date().timeIntervalSince(lastScroll) > 0.2 else { return }
+    lastScroll = Date()
+    withAnimation(.easeOut(duration: 0.15)) {
+      scroll.scrollTo("editor-bottom", anchor: .bottom)
+    }
+  }
+
+  private func addMove<V: View>(
+    _ content: V, original: CanvasItem, cell: CGFloat, row: CGFloat, gap: CGFloat, rows: Int,
+    viewportHeight: CGFloat, scroll: ScrollViewProxy
+  ) -> some View {
+    let mask: GestureMask = resizing && selected == original.id ? .subviews : .all
+    let drag = moveDrag(
+      original, cell: cell, row: row, gap: gap, rows: rows, viewportHeight: viewportHeight,
+      scroll: scroll)
+    return content
+      .contentShape(Rectangle())
+      .onTapGesture {
+        guard base == nil else { return }
+        selected = original.id
+        resizing = false
+      }
+      .highPriorityGesture(drag, including: mask)
+  }
+
+  private func addAccessibility<V: View>(
+    _ content: V, original: CanvasItem, visual: CanvasItem
+  ) -> some View {
+    let appName: String? = apps.first { $0.target == original.app }?.name
+    let fallback: String = original.command?.title ?? original.kind.title
+    let name: String = appName ?? fallback
+    let column: Int = visual.x + 1
+    let line: Int = visual.y + 1
+    let label: String = L10n.format("%@, column %ld, row %ld", name, column, line)
+    let described = content
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(label)
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAction {
+        selected = original.id
+        resizing = false
+      }
+    let vertical = described
+      .accessibilityAction(named: L10n.text("Move down")) {
+        moveAccessible(original, dx: 0, dy: 1)
+      }
+      .accessibilityAction(named: L10n.text("Move up")) {
+        moveAccessible(original, dx: 0, dy: -1)
+      }
+    return vertical
+      .accessibilityAction(named: L10n.text("Move left")) {
+        moveAccessible(original, dx: -1, dy: 0)
+      }
+      .accessibilityAction(named: L10n.text("Move right")) {
+        moveAccessible(original, dx: 1, dy: 0)
+      }
+  }
+
   private func begin(_ item: CanvasItem, moving: Bool) {
     if base == nil {
       base = canvas
